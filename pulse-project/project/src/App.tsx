@@ -141,8 +141,11 @@ function App() {
   const [series, setSeries] = useState<Series[]>([])
   const [thr, setThr] = useState(4)
   const [lam, setLam] = useState(1)
+  const [minHr, setMinHr] = useState(10)
+  const [minRows, setMinRows] = useState(8)
+  const [minSpanPct, setMinSpanPct] = useState(0)
   const [fileIdx, setFileIdx] = useState(0)
-  const analysis = useMemo(() => (series.length ? analyze(series, windowSize, thr, lam) : null), [series, windowSize, thr, lam])
+  const analysis = useMemo(() => (series.length ? analyze(series, windowSize, thr, lam, { minHr, minRows, minSpanPct }) : null), [series, windowSize, thr, lam, minHr, minRows, minSpanPct])
   const ok = analysis && !('err' in analysis) ? analysis : null
   const fileName = series[Math.min(fileIdx, series.length - 1)]?.name
   const data = ok ? toIntervals(ok.rows.filter((r) => r.file === fileName)) : windowSize === 5 ? intervals5 : intervals10
@@ -167,7 +170,7 @@ function App() {
     ? {
         t1: top.gain > 0 ? `「${featLabel(top.key)}」が心拍の変化をもっともよく説明しています。` : 'どの特徴量も「変わらない」予想を上回れていません。',
         b1: `◎ 有望な特徴量は ${ok.rk.filter((r) => r.verdict.startsWith('◎')).length} 個（区間 ${ok.rows.length} 件）。詳しくは「データ取り込み」で確認できます。`,
-        t2: `式の検証誤差は ${ok.ev.stack.toFixed(1)} 拍（「変わらない」予想は ${ok.ev.base.toFixed(1)} 拍）。`,
+        t2: isFinite(ok.ev.stack) ? `式の検証誤差は ${ok.ev.stack.toFixed(1)} 拍（「変わらない」予想は ${ok.ev.base.toFixed(1)} 拍）。` : '区間が少なく、式の検証はできませんでした。',
         b2: `検証方法: ${ok.ev.mode}。`,
       }
     : { t1: '加速のあと、心拍がしっかり上がっています。', b1: '特に20–30分、50–55分区間で負荷と心拍の動きが揃っています。', t2: '停止時間が長い区間では回復', b2: '30–35分区間では、停止77秒に対して心拍が−7.8 bpm。' }
@@ -196,7 +199,7 @@ function App() {
           {[
             { label: 'サマリー', icon: 'grid' as GlyphName },
             { label: '区間分析', icon: 'chart' as GlyphName },
-            { label: 'ピッチ可視化', icon: 'chart' as GlyphName }, // ★追加①: サイドバーにメニューを追加
+            { label: 'ピッチ可視化', icon: 'chart' as GlyphName },
             { label: '選手比較', icon: 'users' as GlyphName },
             { label: '検証レポート', icon: 'file' as GlyphName },
             { label: 'データ取り込み', icon: 'download' as GlyphName },
@@ -218,7 +221,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs"><span>チーム分析</span><b>/</b><strong>{activeNav}</strong></div>
           <div className="topbar-actions">
-            <span className="sync-status"><i />{ok ? '取り込んだデータで表示中' : 'デモデータで表示中'}</span>
+            <span className="sync-status"><i />{ok ? (ok.small ? '取り込んだデータで表示中（参考値）' : '取り込んだデータで表示中') : series.length ? '分析できないためデモデータを表示中' : 'デモデータで表示中'}</span>
             <a className="project-download" href="/project-files.zip" download="pulse-project-files.zip"><Glyph name="download" />プロジェクトZIP</a>
             <button className="avatar" aria-label="ユーザーメニュー">TS</button>
           </div>
@@ -226,9 +229,8 @@ function App() {
 
         <div className="content-inner">
           {activeNav === 'データ取り込み' ? (
-            <ImportPanel series={series} onSeries={setSeries} analysis={analysis ?? { err: '' }} win={windowSize} onWin={(w) => { setWindowSize(w); setSelectedIndex(0) }} thr={thr} onThr={setThr} lam={lam} onLam={setLam} />
+            <ImportPanel series={series} onSeries={setSeries} analysis={analysis ?? { err: '' }} win={windowSize} onWin={(w) => { setWindowSize(w); setSelectedIndex(0) }} thr={thr} onThr={setThr} lam={lam} onLam={setLam} minHr={minHr} onMinHr={setMinHr} minRows={minRows} onMinRows={setMinRows} minSpanPct={minSpanPct} onMinSpanPct={setMinSpanPct} />
           ) : activeNav === 'ピッチ可視化' ? (
-            // ★追加②: 「ピッチ可視化」が選ばれたら PitchAnimation を表示
             <PitchAnimation />
           ) : (<>
           <section className="hero-row">

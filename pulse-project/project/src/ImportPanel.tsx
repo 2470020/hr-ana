@@ -56,9 +56,12 @@ interface Props {
   win: number; onWin: (w: 5 | 10) => void
   thr: number; onThr: (v: number) => void
   lam: number; onLam: (v: number) => void
+  minHr: number; onMinHr: (v: number) => void
+  minRows: number; onMinRows: (v: number) => void
+  minSpanPct: number; onMinSpanPct: (v: number) => void
 }
 
-export default function ImportPanel({ series, onSeries, analysis, win, onWin, thr, onThr, lam, onLam }: Props) {
+export default function ImportPanel({ series, onSeries, analysis, win, onWin, thr, onThr, lam, onLam, minHr, onMinHr, minRows, onMinRows, minSpanPct, onMinSpanPct }: Props) {
   const [srcs, setSrcs] = useState<Source[]>([])
   const [names, setNames] = useState<Record<string, string>>({})
   const [enc, setEnc] = useState('UTF-8')
@@ -117,6 +120,9 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
         <div className="imp-row">
           <label>衝撃のしきい値（加速度の大きさ） <input type="number" value={thr} step={0.5} onChange={(e) => onThr(+e.target.value)} /></label>
           <label>リッジの強さ λ <input type="number" value={lam} step={0.5} min={0} onChange={(e) => onLam(+e.target.value)} /></label>
+          <label>区間内の最低心拍秒数（下限4） <input type="number" value={minHr} min={4} step={1} onChange={(e) => onMinHr(+e.target.value)} /></label>
+          <label>最低区間数（下限4） <input type="number" value={minRows} min={4} step={1} onChange={(e) => onMinRows(+e.target.value)} /></label>
+          <label>hrSpanが窓の何%未満の区間を除く（0で無効） <input type="number" value={minSpanPct} min={0} max={100} step={10} onChange={(e) => onMinSpanPct(+e.target.value)} /></label>
           <label>区切り幅 <select value={win} onChange={(e) => onWin(+e.target.value as 5 | 10)}><option value={5}>5分</option><option value={10}>10分</option></select></label>
           <button className="export-button" disabled={!srcs.length || busy} onClick={run}>分析する</button>
         </div>
@@ -141,6 +147,10 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
             ◎ 有望: {ok.rk.filter((r) => r.verdict.startsWith('◎')).map((r) => label(r.key)).join('、') || 'なし'}<br />
             ○ 可能性あり: {ok.rk.filter((r) => r.verdict.startsWith('○')).map((r) => label(r.key)).join('、') || 'なし'}<br />
             区間数 {ok.rows.length}・ファイル数 {series.length}。{ok.rows.length < 30 && <b>区間数が少ないため目安です。</b>}
+            {ok.exSpan > 0 && <><br />hrSpanの基準で {ok.exSpan} 件の区間を除きました。</>}
+            {ok.small && <><br /><b>区間が8件未満のため参考値です。結論には使わないでください。</b></>}
+            {ok.farHr > 0 && <><br />心拍の測定位置が区間の半分も離れていない区間が {ok.farHr} 件あります（CSVの hrSpan 列）。</>}
+            {ok.flat.length > 0 && <><br />値がすべて同じで効き目を調べられない特徴量: {ok.flat.map(label).join('、')}</>}
           </div>
           <div className="table-scroll"><table><thead><tr><th>特徴量</th><th>k（拍/単位）</th><th>95%範囲</th><th>R²</th><th>検証MAE</th><th>改善(拍)</th><th>他との重なり</th><th>判定</th></tr></thead>
             <tbody>{ok.rk.map((r) => <tr key={r.key}><td><strong>{label(r.key)}</strong></td><td>{f1(r.k, 3)}</td><td>{f1(r.lo, 3)}〜{f1(r.hi, 3)}</td><td>{f1(r.r2)}</td><td>{f1(r.mae)}</td><td className={r.gain > 0 ? 'cell-up' : 'cell-down'}>{f1(r.gain)}</td><td>{f1(r.overlap)}</td><td>{r.verdict}</td></tr>)}</tbody></table></div>
@@ -161,7 +171,7 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
             <tr><td>リッジの式（初見で検証）</td><td>{f1(ok.ev.stack)}</td></tr>
             <tr><td>リッジの式（作った同じデータ・参考）</td><td>{f1(ok.inMae)}</td></tr></tbody></table></div>
           <div className={'imp-note' + (ok.ev.stack < ok.ev.base ? '' : ' imp-warn')}>
-            {ok.ev.stack < ok.ev.base ? '式は「変わらない」予想より誤差が小さくなりました。' : '式は「変わらない」予想を上回れていません。このデータでは式に意味があるとは言えません。'}
+            {!isFinite(ok.ev.stack) ? '区間が少なく、検証できませんでした。' : ok.ev.stack < ok.ev.base ? '式は「変わらない」予想より誤差が小さくなりました。' : '式は「変わらない」予想を上回れていません。このデータでは式に意味があるとは言えません。'}
             {ok.ev.stack - ok.inMae > 3 && '　作った場合と検証の差が大きく、合わせすぎ（過学習）の疑いがあります。'}
           </div>
         </section>

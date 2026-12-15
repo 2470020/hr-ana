@@ -2,6 +2,11 @@
 export const A_ON = 0.5
 export const V_STOP = 0.5 // m/s（約1.8 km/h）
 export const EDGE = 5
+export const MIN_HR_FLOOR = 4 // 区間内の心拍（秒）の下限。出発2秒・終点2秒
+export const MIN_ROWS_FLOOR = 4
+export const MIN_ROWS_NORMAL = 8 // これ未満の区間数は「参考値」
+const MIN_TRAIN = 6 // 検証に必要な学習区間数（5特徴量＋始めの心拍）。少ないと検証値が暴れる
+export interface Limits { minHr: number; minRows: number; minSpanPct: number }
 
 export interface Row {
   win: string
@@ -12,6 +17,7 @@ export interface Row {
   dhr: number
   pred: number
   resid: number
+  hrSpan: number
   [k: string]: number | string
 }
 export interface Bout { t: number; kind: '加速' | '減速'; d: number; dv: number }
@@ -39,7 +45,10 @@ export function parseTime(v: unknown): number | null {
   if (v instanceof Date) return v.getTime() / 1000
   if (v == null || v === '') return null
   const n = typeof v === 'number' ? v : Number(v)
-  if (!isNaN(n)) return n > 1e11 ? n / 1000 : n
+  if (!isNaN(n)) {
+    if (n > 20000 && n < 100000) return n * 86400 // Excelのシリアル値（日）→ 秒
+    return n > 1e11 ? n / 1000 : n
+  }
   const d = Date.parse(String(v).replace(/\//g, '-'))
   return isNaN(d) ? null : d / 1000
 }
@@ -106,25 +115,30 @@ export function findBouts(s: Series): Bout[] {
   return out
 }
 
-export function windows(s: Series, min: number, thr: number): Row[] {
+export function windows(s: Series, min: number, thr: number, minHr = 10): Row[] {
   const W = min * 60, rows: Row[] = []
   for (let st = 0; st < s.N; st += W) {
     const e = Math.min(st + W, s.N)
     if (e - st < 2 * EDGE) continue
-    const r: Row = { win: `${st / 60}–${st / 60 + min}分`, file: s.name, sec: e - st, hr0: NaN, hr1: NaN, dhr: NaN, pred: NaN, resid: NaN }
+    const r: Row = { win: `${st / 60}–${st / 60 + min}分`, file: s.name, sec: e - st, hr0: NaN, hr1: NaN, dhr: NaN, pred: NaN, resid: NaN, hrSpan: NaN }
     FEATS.forEach((x) => { r[x.k] = 0 })
     for (const b of s.bouts) if (b.t >= st && b.t < e) {
       const p = b.kind === '加速' ? 'x1' : 'x2'
       r[p + '_t'] = g(r, p + '_t') + b.d; r[p + '_v'] = g(r, p + '_v') + b.dv; r[p + '_tv'] = g(r, p + '_tv') + b.d * b.dv
     }
-    const hrs: number[] = []
+    const hrs: number[] = [], hrAt: number[] = []
     for (let i = st; i < e; i++) {
       r.x3 = g(r, 'x3') + s.pl[i]
       if (s.hasAcc && s.mx[i] >= thr) r.x4 = g(r, 'x4') + 1
       if (s.speed[i] < V_STOP) r.x5 = g(r, 'x5') + 1
-      if (isFinite(s.hr[i])) hrs.push(s.hr[i])
+      if (isFinite(s.hr[i])) { hrs.push(s.hr[i]); hrAt.push(i) }
     }
-    if (hrs.length >= 2 * EDGE) { r.hr0 = mean(hrs.slice(0, EDGE)); r.hr1 = mean(hrs.slice(-EDGE)); r.dhr = r.hr1 - r.hr0 }
+    if (hrs.length >= Math.max(MIN_HR_FLOOR, minHr)) {
+      // 心拍が少ない区間は、平均する秒数を 5 → 4〜2 に減らす（出発と終点が重ならないように）
+      const n = Math.min(EDGE, Math.floor(hrs.length / 2))
+      r.hr0 = mean(hrs.slice(0, n)); r.hr1 = mean(hrs.slice(-n)); r.dhr = r.hr1 - r.hr0
+      r.hrSpan = mean(hrAt.slice(-n)) - mean(hrAt.slice(0, n))
+    }
     rows.push(r)
   }
   return rows
@@ -177,18 +191,18 @@ export interface Eval { mode: string; n: number; stack: number; base: number; si
 // 検証: 複数試合なら1試合抜き、1試合だけなら時間ブロック5分割
 export function evaluate(rows: Row[], keys: string[], cands: string[], lam: number): Eval {
   const ids = [...new Set(rows.map((r) => r.file))], multi = ids.length >= 2
-  const F = multi ? rows.map((r) => ids.indexOf(r.file)) : rows.map((_, i) => Math.floor((i * 5) / rows.length))
+  const F = multi ? rows.map((r) => ids.indexOf(r.file)) : rows.map((_, i) => Math.floor((i * Math.min(5, rows.length)) / rows.length))
   const nf = Math.max(...F) + 1, eS: number[] = [], eB: number[] = []
   const eC: Record<string, number[]> = Object.fromEntries(cands.map((c) => [c, []]))
   for (let f = 0; f < nf; f++) {
     const tr = rows.filter((_, i) => F[i] !== f), te = rows.filter((_, i) => F[i] === f)
-    if (tr.length < 8 || !te.length) continue
+    if (tr.length < MIN_TRAIN || !te.length) continue
     const m = trainStack(tr, keys, lam)
     for (const r of te) { eS.push(Math.abs(r.dhr - m.predict(r))); eB.push(Math.abs(r.dhr)) }
     for (const c of cands) { const k = kOf(tr, c); for (const r of te) eC[c].push(Math.abs(r.dhr - k * g(r, c))) }
   }
   const mae = (a: number[]) => (a.length ? mean(a) : NaN)
-  return { mode: multi ? '1試合抜き' : '時間ブロック5分割（1試合のみ）', n: eS.length, stack: mae(eS), base: mae(eB), single: Object.fromEntries(cands.map((c) => [c, mae(eC[c])])) }
+  return { mode: multi ? '1試合抜き' : `時間ブロック${Math.min(5, rows.length)}分割（1試合のみ）`, n: eS.length, stack: mae(eS), base: mae(eB), single: Object.fromEntries(cands.map((c) => [c, mae(eC[c])])) }
 }
 
 export interface Rank { key: string; k: number; lo: number; hi: number; r2: number; mae: number; gain: number; overlap: number; verdict: string }
@@ -198,7 +212,7 @@ export function rank(rows: Row[], cands: string[], ev: Eval): Rank[] {
     const k = kOf(rows, c), ci = boot(rows, c), sse = sum(rows.map((r) => (r.dhr - k * g(r, c)) ** 2))
     const gain = ev.base - ev.single[c], excl0 = ci[0] * ci[1] > 0
     const overlap = Math.max(0, ...cands.filter((o) => o.slice(0, 2) !== c.slice(0, 2)).map((o) => Math.abs(corr(rows.map((r) => g(r, c)), rows.map((r) => g(r, o))))))
-    const verdict = gain > 0 && excl0 ? '◎ 有望' : gain > 0 || excl0 ? '○ 可能性あり' : '△ 弱い'
+    const verdict = isNaN(gain) ? '– 検証不可' : gain > 0 && excl0 ? '◎ 有望' : gain > 0 || excl0 ? '○ 可能性あり' : '△ 弱い'
     return { key: c, k, lo: ci[0], hi: ci[1], r2: sst > 0 ? 1 - sse / sst : NaN, mae: ev.single[c], gain, overlap, verdict }
   }).sort((a, b) => (isNaN(b.gain) ? -1e9 : b.gain) - (isNaN(a.gain) ? -1e9 : a.gain))
 }
@@ -206,16 +220,24 @@ export function rank(rows: Row[], cands: string[], ev: Eval): Rank[] {
 export interface Analysis {
   win: number; rows: Row[]; cands: string[]; keys: string[]; model: Stack; ev: Eval; rk: Rank[]
   cis: Record<string, [number, number]>; inMae: number; contrib: Record<string, number>
+  small: boolean; farHr: number; flat: string[]; exSpan: number
 }
-export function analyze(series: Series[], win: number, thr: number, lam: number): Analysis | { err: string } {
-  const rows = series.flatMap((s) => windows(s, win, thr)).filter((r) => isFinite(r.dhr))
-  if (rows.length < 8) return { err: `心拍が取れた区間が ${rows.length} 件しかありません（8件以上必要）。区切り幅を短くするか、ファイルを増やしてください。` }
+export function analyze(series: Series[], win: number, thr: number, lam: number, lim: Limits): Analysis | { err: string } {
+  const all = series.flatMap((s) => windows(s, win, thr, lim.minHr)).filter((r) => isFinite(r.dhr))
+  // 心拍の測定位置が窓の一部に偏った区間を除く（0で無効）
+  const rows = all.filter((r) => r.hrSpan >= (lim.minSpanPct / 100) * r.sec)
+  const exSpan = all.length - rows.length
+  const need = Math.max(MIN_ROWS_FLOOR, lim.minRows)
+  if (rows.length < need) return { err: `心拍が取れた区間が ${rows.length} 件しかありません（${need}件以上必要。hrSpanの基準で ${exSpan} 件を除外）。区切り幅を短くするか、hrSpanの基準を下げるか、「区間内の最低心拍秒数」「最低区間数」を下げるか、ファイルを増やしてください。` }
   const cands = FEATS.map((x) => x.k).filter((k) => new Set(rows.map((r) => r[k])).size > 1)
-  const keys = STACK.filter((k) => cands.includes(k))
+  const keys = STACK // 5つは常に式に入れる（値が一定のものは寄与0）
+  const flat = STACK.filter((k) => !cands.includes(k))
   const model = trainStack(rows, keys, lam), ev = evaluate(rows, keys, cands, lam), rk = rank(rows, cands, ev)
   rows.forEach((r) => { r.pred = r.hr0 + model.predict(r); r.resid = r.dhr - model.predict(r) })
   const cis = Object.fromEntries(keys.map((k) => [k, boot(rows, k)])) as Record<string, [number, number]>
   const contrib = Object.fromEntries(keys.map((k, j) => [k, model.k[j] * mean(rows.map((r) => g(r, k)))]))
   const inMae = mean(rows.map((r) => Math.abs(r.resid)))
-  return { win, rows, cands, keys, model, ev, rk, cis, inMae, contrib }
+  const small = rows.length < MIN_ROWS_NORMAL
+  const farHr = rows.filter((r) => r.hrSpan < 0.5 * r.sec).length
+  return { win, rows, cands, keys, model, ev, rk, cis, inMae, contrib, small, farHr, flat, exSpan }
 }
