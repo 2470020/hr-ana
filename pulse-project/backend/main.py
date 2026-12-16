@@ -11,6 +11,9 @@ import analysis
 app = FastAPI(title="hr-ana API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+from pitch_router import router as pitch_router
+app.include_router(pitch_router)
+
 DATA_DIR = Path(__file__).parent / "data"   # 1秒に変換した結果（.parquet）の置き場
 DATA_DIR.mkdir(exist_ok=True)
 

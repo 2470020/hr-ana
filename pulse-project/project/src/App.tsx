@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import './App.css'
 import ImportPanel from './ImportPanel'
 import { analyze, label as featLabel, type Row, type Series } from './analysis'
+import { PitchAnimation } from './PitchAnimation'
 
 type WindowSize = 5 | 10
 type ActivityKind = 'accel' | 'brake' | 'rest' | 'mixed'
@@ -198,13 +199,14 @@ function App() {
           {[
             { label: 'サマリー', icon: 'grid' as GlyphName },
             { label: '区間分析', icon: 'chart' as GlyphName },
+            { label: 'ピッチ可視化', icon: 'chart' as GlyphName },
             { label: '選手比較', icon: 'users' as GlyphName },
             { label: '検証レポート', icon: 'file' as GlyphName },
             { label: 'データ取り込み', icon: 'download' as GlyphName },
           ].map((item) => (
             <button key={item.label} className={activeNav === item.label ? 'active' : ''} onClick={() => setActiveNav(item.label)}>
               <Glyph name={item.icon} />{item.label}
-              {(item.label === '区間分析' || item.label === 'データ取り込み') && <span className="nav-badge">NEW</span>}
+              {(item.label === '区間分析' || item.label === 'データ取り込み' || item.label === 'ピッチ可視化') && <span className="nav-badge">NEW</span>}
             </button>
           ))}
         </nav>
@@ -228,6 +230,8 @@ function App() {
         <div className="content-inner">
           {activeNav === 'データ取り込み' ? (
             <ImportPanel series={series} onSeries={setSeries} analysis={analysis ?? { err: '' }} win={windowSize} onWin={(w) => { setWindowSize(w); setSelectedIndex(0) }} thr={thr} onThr={setThr} lam={lam} onLam={setLam} minHr={minHr} onMinHr={setMinHr} minRows={minRows} onMinRows={setMinRows} minSpanPct={minSpanPct} onMinSpanPct={setMinSpanPct} />
+          ) : activeNav === 'ピッチ可視化' ? (
+            <PitchAnimation />
           ) : (<>
           <section className="hero-row">
             <div>
@@ -248,7 +252,7 @@ function App() {
             </div>
             <div className="filter-group">
               <label>試合</label>
-              {ok ? <select className="select-button wide" value={Math.min(fileIdx, series.length - 1)} onChange={(e) => { setFileIdx(+e.target.value); setSelectedIndex(0) }}>{series.map((s, i) => <option key={s.name} value={i}>{s.name}</option>)}</select> : <button className="select-button wide">2025.10.15　リーグ戦 <span>⌄</span></button>}
+              {ok ? <select className="select-button wide" value={Math.min(fileIdx, series.length - 1)} onChange={(e) => { setFileIdx(+e.target.value); setSelectedIndex(0) }}>{series.map((s, i) => <option key={s.name} value={i}>{s.name}</option>)}</select> : <button className="select-button wide">2025.10.15 リーグ戦 <span>⌄</span></button>}
             </div>
             <div className="filter-group window-filter">
               <label>区切り幅</label>
@@ -296,12 +300,12 @@ function App() {
           </div>
 
           <section className="panel table-panel">
-            <div className="panel-heading compact"><div><div className="section-kicker">04 / INTERVAL DETAIL</div><h2>区間ごとの分析</h2></div><div className="table-tools"><span>全 {data.length} 区間</span><button className="filter-button">フィルター　⌄</button></div></div>
+            <div className="panel-heading compact"><div><div className="section-kicker">04 / INTERVAL DETAIL</div><h2>区間ごとの分析</h2></div><div className="table-tools"><span>全 {data.length} 区間</span><button className="filter-button">フィルター ⌄</button></div></div>
             <div className="table-scroll"><table><thead><tr><th>区間</th><th>実測心拍</th><th>推定心拍</th><th>心拍変化</th><th>負荷</th><th>停止・回復</th><th>主な動き</th></tr></thead><tbody>{data.map((item, index) => <tr key={item.label} className={displayIndex === index ? 'active-row' : ''} onClick={() => setSelectedIndex(index)}><td><strong>{item.label}</strong></td><td>{item.hr} <small>bpm</small></td><td>{item.estimate} <small>bpm</small></td><td className={item.delta >= 0 ? 'cell-up' : 'cell-down'}>{formatSigned(item.delta)}</td><td><div className="load-cell"><span>{item.load}</span><i><b style={{ width: `${item.load}%` }} /></i></div></td><td className={item.x5 > 50 ? 'cell-down' : ''}>{item.x5}秒</td><td><span className={`activity-pill ${item.kind}`}>{item.kind === 'accel' ? '加速' : item.kind === 'brake' ? '減速' : item.kind === 'rest' ? '停止' : '複合'}</span></td></tr>)}</tbody></table></div>
           </section>
 
           </>)}
-          <footer className="page-footer"><span>心拍応答モデル　/　分析方法の説明に基づくプロトタイプ</span><span>© PULSE ANALYTICS</span></footer>
+          <footer className="page-footer"><span>心拍応答モデル / 分析方法の説明に基づくプロトタイプ</span><span>© PULSE ANALYTICS</span></footer>
         </div>
       </main>
     </div>
