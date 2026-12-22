@@ -149,12 +149,6 @@ async def upload_raw_for_pitch(
     else:
         hr = np.full(len(df), np.nan)
 
-    hr = (
-        pd.to_numeric(df[col_hr], errors="coerce").to_numpy(dtype=float)
-        if col_hr
-        else np.full(len(df), np.nan)
-    )
-
     # 緯度経度0（GPS未捕捉）と時刻のNaNを除外
     valid_gps = (
         np.isfinite(t_sec)

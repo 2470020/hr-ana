@@ -29,9 +29,9 @@ export async function openSource(file: File, encoding: string): Promise<Source> 
   }
 }
 
-export async function buildSeries(src: Source, names: Record<string, string>, unit: string): Promise<Series> {
+export async function buildSeries(src: Source, names: Record<string, string>, unit: string, accUnit = 'g'): Promise<Series> {
   const ix = (k: string) => (names[k] ? src.header.indexOf(names[k]) : -1)
-  const m: ColumnMap = { time: ix('time'), speed: ix('speed'), hr: ix('hr'), ax: ix('ax'), ay: ix('ay'), az: ix('az'), unit }
+  const m: ColumnMap = { time: ix('time'), speed: ix('speed'), hr: ix('hr'), ax: ix('ax'), ay: ix('ay'), az: ix('az'), unit, accUnit, lat: ix('lat'), lon: ix('lon') }
   if (m.time < 0 || m.speed < 0 || m.hr < 0) throw new Error(`${src.file.name}: 時刻・速度・心拍の列が見つかりません`)
   const col = new Collector(m)
   await src.each((r) => col.add(r))

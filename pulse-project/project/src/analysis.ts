@@ -6,7 +6,7 @@ export const MIN_HR_FLOOR = 4 // 区間内の心拍（秒）の下限。出発2�
 export const MIN_ROWS_FLOOR = 4
 export const MIN_ROWS_NORMAL = 8 // これ未満の区間数は「参考値」
 const MIN_TRAIN = 6 // 検証に必要な学習区間数（5特徴量＋始めの心拍）。少ないと検証値が暴れる
-export interface Limits { minHr: number; minRows: number; minSpanPct: number }
+export interface Limits { minHr: number; minRows: number; minSpanPct: number; minFill: number }
 
 export interface Row {
   win: string
@@ -24,9 +24,12 @@ export interface Bout { t: number; kind: '加速' | '減速'; d: number; dv: num
 export interface Series {
   name: string; N: number; unit: string; hasAcc: boolean
   speed: Float64Array; hr: Float64Array; pl: Float64Array; mx: Float64Array; acc: Float64Array
+  plc: Float64Array // 0.5秒より空いた行をまたがない揺れ（予測モデル用）
+  gps: ([number, number] | null)[] // 1秒ごとの緯度・経度（なければ null）
   bouts: Bout[]
+  accT: number[]; accMag: number[] // 生サンプルの時刻(秒)と合成加速度(g)
 }
-export interface ColumnMap { time: number; speed: number; hr: number; ax: number; ay: number; az: number; unit: string }
+export interface ColumnMap { time: number; speed: number; hr: number; ax: number; ay: number; az: number; unit: string; accUnit?: string; lat?: number; lon?: number }
 
 export const FEATS = [
   { k: 'x1_tv', l: 'x1 加速（時間×変化量）' }, { k: 'x1_t', l: 'x1 加速（時間のみ）' }, { k: 'x1_v', l: 'x1 加速（変化量のみ）' },
@@ -53,7 +56,7 @@ export function parseTime(v: unknown): number | null {
   return isNaN(d) ? null : d / 1000
 }
 
-interface Bucket { sp: number; ns: number; hr: number; nh: number; pl: number; mx: number }
+interface Bucket { sp: number; ns: number; hr: number; nh: number; pl: number; mx: number; plc: number; la: number; lo: number; ng: number }
 
 // 生データを1秒ごとにまとめる（行ごとに add、最後に finish）
 export class Collector {
@@ -61,36 +64,51 @@ export class Collector {
   t0: number | null = null
   b: Bucket[] = []
   p: number[] | null = null
+  pc: number[] | null = null
+  lastT: number | null = null
+  accT: number[] = []
+  accMag: number[] = []
   constructor(m: ColumnMap) { this.m = m }
   add(r: unknown[]) {
     const m = this.m
     const t = parseTime(r[m.time])
     if (t == null) return
+    if (this.lastT !== null && t <= this.lastT) throw new Error('時刻は重複せず昇順である必要があります')
+    const contiguous = this.lastT !== null && t - this.lastT <= 0.5
+    this.lastT = t
     if (this.t0 == null) this.t0 = t
     const s = Math.floor(t - this.t0)
     if (s < 0 || s > 172800) return
-    const b = this.b[s] || (this.b[s] = { sp: 0, ns: 0, hr: 0, nh: 0, pl: 0, mx: 0 })
+    const b = this.b[s] || (this.b[s] = { sp: 0, ns: 0, hr: 0, nh: 0, pl: 0, mx: 0, plc: 0, la: 0, lo: 0, ng: 0 })
     const sp = num(r[m.speed]); if (!isNaN(sp)) { b.sp += sp; b.ns++ }
     const hr = num(r[m.hr]); if (hr >= 30 && hr <= 230) { b.hr += hr; b.nh++ }
     if (m.ax >= 0 && m.ay >= 0 && m.az >= 0) {
-      const a = [num(r[m.ax]), num(r[m.ay]), num(r[m.az])]
+      const a = [num(r[m.ax]), num(r[m.ay]), num(r[m.az])].map((v) => (m.accUnit === 'ms2' ? v / 9.80665 : v))
+      this.accT.push(t - this.t0); this.accMag.push(a.every(isFinite) ? Math.hypot(a[0], a[1], a[2]) : NaN)
       if (a.every(isFinite)) {
         b.mx = Math.max(b.mx, Math.hypot(a[0], a[1], a[2]))
         if (this.p) b.pl += Math.hypot(a[0] - this.p[0], a[1] - this.p[1], a[2] - this.p[2])
+        if (this.pc && contiguous) b.plc += Math.hypot(a[0] - this.pc[0], a[1] - this.pc[1], a[2] - this.pc[2])
+        this.pc = a
         this.p = a
-      }
+      } else this.pc = null
+    }
+    if ((m.lat ?? -1) >= 0 && (m.lon ?? -1) >= 0) {
+      const la = num(r[m.lat as number]), lo = num(r[m.lon as number])
+      if (Math.abs(la) <= 90 && Math.abs(lo) <= 180 && (la || lo)) { b.la += la; b.lo += lo; b.ng++ }
     }
   }
   finish(name: string): Series {
     const N = this.b.length, mk = () => new Float64Array(N)
-    const speed = mk().fill(NaN), hr = mk().fill(NaN), pl = mk(), mx = mk(), acc = mk().fill(NaN)
-    this.b.forEach((b, i) => { if (!b) return; if (b.ns) speed[i] = b.sp / b.ns; if (b.nh) hr[i] = b.hr / b.nh; pl[i] = b.pl; mx[i] = b.mx })
+    const speed = mk().fill(NaN), hr = mk().fill(NaN), pl = mk(), plc = mk(), mx = mk(), acc = mk().fill(NaN)
+    const gps: Series['gps'] = Array(N).fill(null)
+    this.b.forEach((b, i) => { if (!b) return; if (b.ns) speed[i] = b.sp / b.ns; if (b.nh) hr[i] = b.hr / b.nh; pl[i] = b.pl; plc[i] = b.plc; mx[i] = b.mx; if (b.ng) gps[i] = [b.la / b.ng, b.lo / b.ng] })
     const sp = Array.from(speed).filter(isFinite).sort((a, b) => a - b)
     const p99 = sp[Math.floor(sp.length * 0.99)] || 0
     const unit = this.m.unit === 'auto' ? (p99 > 12 ? 'kmh' : 'ms') : this.m.unit
     if (unit === 'kmh') for (let i = 0; i < N; i++) speed[i] /= 3.6
     for (let i = 1; i < N; i++) acc[i] = speed[i] - speed[i - 1]
-    const s: Series = { name, N, unit, hasAcc: this.m.ax >= 0 && this.m.ay >= 0 && this.m.az >= 0, speed, hr, pl, mx, acc, bouts: [] }
+    const s: Series = { name, N, unit, hasAcc: this.m.ax >= 0 && this.m.ay >= 0 && this.m.az >= 0, speed, hr, pl, mx, acc, plc, gps, bouts: [], accT: this.accT, accMag: this.accMag }
     s.bouts = findBouts(s)
     return s
   }
@@ -115,11 +133,22 @@ export function findBouts(s: Series): Bout[] {
   return out
 }
 
-export function windows(s: Series, min: number, thr: number, minHr = 10): Row[] {
+// しきい値の上向き通過を1回とする（0.2秒以内はまとめ、0.5秒超の欠測はまたがない）
+export function impactEvents(s: Series, thr: number): number[] {
+  const out: number[] = []
+  for (let i = 1; i < s.accT.length; i++) {
+    const t = s.accT[i]
+    if (t - s.accT[i - 1] <= 0.5 && s.accMag[i - 1] < thr && s.accMag[i] >= thr && t - (out[out.length - 1] ?? -Infinity) >= 0.2 - 1e-6) out.push(t)
+  }
+  return out
+}
+
+export function windows(s: Series, min: number, thr: number, minHr = 10, minFill = 0.9): Row[] {
+  const events = impactEvents(s, thr)
   const W = min * 60, rows: Row[] = []
   for (let st = 0; st < s.N; st += W) {
     const e = Math.min(st + W, s.N)
-    if (e - st < 2 * EDGE) continue
+    if (e - st < 2 * EDGE || e - st < minFill * W) continue
     const r: Row = { win: `${st / 60}–${st / 60 + min}分`, file: s.name, sec: e - st, hr0: NaN, hr1: NaN, dhr: NaN, pred: NaN, resid: NaN, hrSpan: NaN }
     FEATS.forEach((x) => { r[x.k] = 0 })
     for (const b of s.bouts) if (b.t >= st && b.t < e) {
@@ -128,11 +157,11 @@ export function windows(s: Series, min: number, thr: number, minHr = 10): Row[] 
     }
     const hrs: number[] = [], hrAt: number[] = []
     for (let i = st; i < e; i++) {
-      r.x3 = g(r, 'x3') + s.pl[i]
-      if (s.hasAcc && s.mx[i] >= thr) r.x4 = g(r, 'x4') + 1
+      r.x3 = g(r, 'x3') + s.plc[i]
       if (s.speed[i] < V_STOP) r.x5 = g(r, 'x5') + 1
       if (isFinite(s.hr[i])) { hrs.push(s.hr[i]); hrAt.push(i) }
     }
+    r.x4 = events.filter((t) => t >= st && t < e).length
     if (hrs.length >= Math.max(MIN_HR_FLOOR, minHr)) {
       // 心拍が少ない区間は、平均する秒数を 5 → 4〜2 に減らす（出発と終点が重ならないように）
       const n = Math.min(EDGE, Math.floor(hrs.length / 2))
@@ -223,7 +252,7 @@ export interface Analysis {
   small: boolean; farHr: number; flat: string[]; exSpan: number
 }
 export function analyze(series: Series[], win: number, thr: number, lam: number, lim: Limits): Analysis | { err: string } {
-  const all = series.flatMap((s) => windows(s, win, thr, lim.minHr)).filter((r) => isFinite(r.dhr))
+  const all = series.flatMap((s) => windows(s, win, thr, lim.minHr, lim.minFill)).filter((r) => isFinite(r.dhr))
   // 心拍の測定位置が窓の一部に偏った区間を除く（0で無効）
   const rows = all.filter((r) => r.hrSpan >= (lim.minSpanPct / 100) * r.sec)
   const exSpan = all.length - rows.length

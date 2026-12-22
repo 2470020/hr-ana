@@ -3,11 +3,14 @@ import * as XLSX from 'xlsx'
 import './import.css'
 import { A_ON, V_STOP, label, type Analysis, type Row, type Series } from './analysis'
 import { buildSeries, openSource, type Source } from './loader'
+import { runHp } from './hpRun'
+import { BASELINE, LABELS, MIN_RECORDS, evaluatePrediction, type PredResult } from './predict'
 
-const FIELDS: [string, string][] = [['time', '時刻'], ['speed', '速度'], ['hr', '心拍'], ['ax', '加速度X（任意）'], ['ay', '加速度Y（任意）'], ['az', '加速度Z（任意）']]
+const FIELDS: [string, string][] = [['time', '時刻'], ['speed', '速度'], ['hr', '心拍'], ['ax', '加速度X（任意）'], ['ay', '加速度Y（任意）'], ['az', '加速度Z（任意）'], ['lat', '緯度（任意）'], ['lon', '経度（任意）']]
 const GUESS: Record<string, RegExp> = {
   time: /time|時刻|日時|date/i, speed: /speed|velocity|速度|spd/i, hr: /^hr|heart|心拍|bpm/i,
   ax: /acc.*x|^ax|^x$|加速度.*x/i, ay: /acc.*y|^ay|^y$|加速度.*y/i, az: /acc.*z|^az|^z$|加速度.*z/i,
+  lat: /^lat|緯度/i, lon: /^lon|^lng|経度/i,
 }
 const f1 = (v: number, d = 2) => (isFinite(v) ? v.toFixed(d) : '–')
 
@@ -50,6 +53,62 @@ function SecondChart({ s }: { s: Series }) {
   )
 }
 
+function HpTable({ series, expected }: { series: Series[]; expected?: Record<string, number> }) {
+  const [i, setI] = useState(0)
+  const target = series[i] ?? series[0]
+  const rows = runHp(series, target, expected)
+  return (
+    <details>
+      <summary>HPスコア（実験的。医学的な判断や交代の基準ではありません）</summary>
+      <select value={i} onChange={(e) => setI(+e.target.value)}>{series.map((s, k) => <option key={s.name} value={k}>{s.name}</option>)}</select>
+      {!expected && <p>予測の評価を実行すると、想定より高い心拍の減点も反映されます。</p>}
+      {rows ? <table><thead><tr><th>区間</th><th>HP</th><th>上限</th><th>データ</th></tr></thead><tbody>{rows.map((r) => <tr key={r.label}><td>{r.label}</td><td>{r.hp.toFixed(1)}</td><td>{r.maxHP.toFixed(1)}</td><td>{r.status}</td></tr>)}</tbody></table> : <p>基準値を作れるデータがありません。</p>}
+    </details>
+  )
+}
+
+// 6章: 終点心拍の予測（MAE改善版）。計算は predict.ts
+function PredictPanel({ series }: { series: Series[] }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [res, setRes] = useState<PredResult | null>(null)
+  useEffect(() => { setRes(null); setMsg('') }, [series])
+  const hasGps = series.some((s) => s.gps.some(Boolean))
+  const run = async () => {
+    setBusy(true); setRes(null); setMsg('準備中…')
+    try {
+      const r = await evaluatePrediction(series, setMsg)
+      if ('err' in r) setMsg(r.err); else { setRes(r); setMsg('') }
+    } catch (e) { setMsg('⚠ ' + (e as Error).message) }
+    setBusy(false)
+  }
+  const best = res ? res.rows.filter((r) => r.key !== BASELINE).reduce((a, b) => (b.mae < a.mae ? b : a)) : null
+  const base = res?.rows.find((r) => r.key === 'base')
+  const ref = res?.rows.find((r) => r.key === BASELINE)
+  return (
+    <section className="panel imp-block">
+      <div className="section-kicker">06 / PREDICTION</div><h2>終点心拍の予測（誤差の改善版）</h2>
+      <p className="panel-intro">開始5秒の平均心拍と、終点5秒を除く295秒の運動から、5分区間の終点心拍を推定します。1記録ずつ学習から外して誤差（MAE）を測ります。
+        速度はm/s（自動判定後の値）として扱います。{MIN_RECORDS}記録以上で、数分かかることがあります。</p>
+      {!hasGps && <div className="imp-note imp-warn">緯度・経度の列が選ばれていないため、休憩の判定（GPSの広がり）ができません。休憩を使う手法は、すべて「プレー中」として計算されます。</div>}
+      <div className="imp-row"><button className="export-button" disabled={busy} onClick={run}>予測の誤差を評価する</button><span className="imp-status">{msg}</span></div>
+      {series.length >= 2 && <HpTable series={series} expected={res?.expected} />}
+      {res && best && <>
+        <div className="imp-note">
+          {res.records.length}記録・評価 {res.windows}区間（うち休憩扱い {res.restWindows}区間）。最も誤差が小さい手法: <b>{best.label}</b>（MAE {f1(best.mae, 3)} 拍）。
+          {base && <> 過去15分の共通モデルは {f1(base.mae, 3)} 拍です。</>}
+          {ref && <> 基準の「変化なし」は {f1(ref.mae, 3)} 拍で、{best.mae < ref.mae ? `最良の手法は ${f1(ref.mae - best.mae, 3)} 拍小さくなっています。` : '最良の手法でも、これを下回れていません。この記録では予測に意味があるとは言えません。'}</>}
+        </div>
+        <div className="table-scroll"><table><thead><tr><th>方法</th><th>MAE</th><th>記録均等MAE</th><th>RMSE</th><th>10以内</th><th>20以上</th><th>プレーMAE</th><th>休憩MAE</th></tr></thead>
+          <tbody>{res.rows.map((r) => <tr key={r.key} className={r.key === BASELINE ? 'imp-ref' : ''}><td>{r.key === best.key ? <strong>{r.label}</strong> : r.label}</td><td>{f1(r.mae, 3)}</td><td>{f1(r.macro, 3)}</td><td>{f1(r.rmse, 3)}</td><td>{r.within10}</td><td>{r.over20}</td><td>{f1(r.playMae, 3)}</td><td>{f1(r.restMae, 3)}</td></tr>)}</tbody></table></div>
+        <p className="panel-intro">MAEは予測と実際の終点心拍の差の平均（拍）。誤差が小さいほど良い結果です。「10以内」「20以上」は、誤差がその範囲の区間の件数です。
+          評価に使うのは、両端5秒の心拍と全秒の速度がそろった5分区間だけです。選んだ手法は、この評価の中で比べて決めたものなので、新しいデータでは誤差が大きくなる可能性があります。
+          学習時に選ばれた回復の設定（検証ごと）: {res.coefs.join('、')}。{LABELS.compact}などの手法名は、元の研究コードの名前のままです。</p>
+      </>}
+    </section>
+  )
+}
+
 interface Props {
   series: Series[]; onSeries: (s: Series[]) => void
   analysis: Analysis | { err: string }
@@ -66,6 +125,7 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
   const [names, setNames] = useState<Record<string, string>>({})
   const [enc, setEnc] = useState('UTF-8')
   const [unit, setUnit] = useState('auto')
+  const [accUnit, setAccUnit] = useState('g')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [gi, setGi] = useState(0)
@@ -86,7 +146,7 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
     setBusy(true)
     try {
       const out: Series[] = []
-      for (const [i, s] of srcs.entries()) { setStatus(`分析中 ${i + 1}/${srcs.length}: ${s.file.name}`); out.push(await buildSeries(s, names, unit)) }
+      for (const [i, s] of srcs.entries()) { setStatus(`分析中 ${i + 1}/${srcs.length}: ${s.file.name}`); out.push(await buildSeries(s, names, unit, accUnit)) }
       onSeries(out); setGi(0)
       setStatus(`完了。速度の単位: ${out.map((o) => o.unit).join(', ')}。区間数が少ないうちは目安です。`)
     } catch (e) { setStatus('⚠ ' + (e as Error).message) }
@@ -112,6 +172,7 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
         <div className="imp-row">
           <input type="file" accept=".csv,.xlsx,.xls" multiple onChange={(e) => onFiles(e.target.files)} />
           <label>文字コード <select value={enc} onChange={(e) => setEnc(e.target.value)}><option>UTF-8</option><option>Shift_JIS</option></select></label>
+          <label>加速度の単位 <select value={accUnit} onChange={(e) => setAccUnit(e.target.value)}><option value="g">g</option><option value="ms2">m/s²</option></select></label>
           <label>速度の単位 <select value={unit} onChange={(e) => setUnit(e.target.value)}><option value="auto">自動判定</option><option value="kmh">km/h</option><option value="ms">m/s</option></select></label>
         </div>
         {srcs.length > 0 && <div className="imp-row">{FIELDS.map(([k, l]) => (
@@ -186,6 +247,7 @@ export default function ImportPanel({ series, onSeries, analysis, win, onWin, th
           {series[gi] && <SecondChart s={series[gi]} />}
         </section>
       </>}
+      {series.length > 0 && <PredictPanel series={series} />}
     </div>
   )
 }
