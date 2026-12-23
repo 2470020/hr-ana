@@ -1,5 +1,5 @@
 // @ts-nocheck
-// soccer-hr-analysis の hp.cjs + hp-v2.cjs を移植（実験的な負荷スコア）
+// soccer-hr-analysis の hp.cjs + hp-v2.cjs + hp-v3.cjs を移植（実験的な負荷スコア）
 // Experimental load score. Each call represents one completed five-minute block.
 
 const clamp = (value, max = 1) => Math.min(max, Math.max(0, value))
@@ -54,11 +54,11 @@ function baseUpdate(state, block, reference) {
 const bounded = x => Math.max(0, Math.min(1, x))
 const validHR = x => Number.isFinite(x) && x >= 30 && x <= 230
 
-export function initialState() {
+export function initialV2() {
   return {...baseInitial(), maxHP:100, cumulativeCost:0, excess:0, estimatedBlocks:0}
 }
 
-export function update(state, block, reference) {
+export function updateV2(state, block, reference) {
   if (![state.maxHP, state.cumulativeCost, state.excess].every(Number.isFinite) ||
       state.maxHP < state.hp || state.maxHP > 100 || state.cumulativeCost < 0 ||
       state.excess < 0 || !Number.isInteger(state.estimatedBlocks) || state.estimatedBlocks < 0) {
@@ -79,9 +79,13 @@ export function update(state, block, reference) {
   const maxHP = 100 - 30 * (1 - Math.exp(-cumulativeCost / 75))
 
   // Motion-only credit is provisional. Gate on independent position displacement.
+  const recoveryCost = reference.missingRecoveryCost ?? cost
+  if (!Number.isFinite(recoveryCost) || recoveryCost < 0 || recoveryCost > 5) {
+    throw new Error('Invalid recovery cost')
+  }
   const estimated = !paired && Number.isFinite(block.distance) &&
-    block.distance >= 0 && block.distance < 0.5 && block.stopShare >= 0.6 && cost < 1
-  const credit = estimated ? 2 * block.stopShare * (1 - cost) : 0
+    block.distance >= 0 && block.distance < 0.5 && block.stopShare >= 0.6 && recoveryCost < 1
+  const credit = estimated ? 2 * block.stopShare * (1 - recoveryCost) : 0
   const recovery = paired ? previous.recovery : credit
   const raw = state.hp - cost - extra + recovery
   const hp = Math.min(maxHP, Math.max(0, raw))
@@ -93,5 +97,29 @@ export function update(state, block, reference) {
   }
 }
 
+// 第3版候補: 累積負荷65%・15分半減の短期負荷10%・現在の強度25%
+// 注意: 元の hp-v3.cjs は motionScore を計算して渡すが、hp.cjs / hp-v2.cjs のどちらも読まない。
+//       そのため、元コードのままではHPの値は第2版と同じになる（移植でもそのまま再現している）。
+const shortDecay = 2 ** (-5 / 15)
+const normalizeLoad = (load) => 1 - Math.exp(-load / 75)
 
+export function initialState() {
+  return {...initialV2(), longLoad: 0, shortLoad: 0}
+}
 
+export function update(state, block, reference) {
+  const {longLoad, shortLoad} = state
+  if (![longLoad, shortLoad].every((value) => Number.isFinite(value) && value >= 0)) {
+    throw new Error('Invalid HP v3 load history')
+  }
+  const current = 0.6 * clamp(block.speed / reference.speed) + 0.4 * clamp(block.shake / reference.shake)
+  const score = clamp(0.65 * normalizeLoad(longLoad) + 0.10 * normalizeLoad(shortLoad) + 0.25 * current)
+  const result = updateV2(state, block, {
+    speed: reference.speed, shake: reference.shake, motionScore: score, missingRecoveryCost: 5 * current,
+  })
+  const currentCost = result.status === 'missing-motion' ? 0 : 5 * current
+  return {
+    ...result,
+    state: {...result.state, longLoad: longLoad + currentCost, shortLoad: shortLoad * shortDecay + currentCost},
+  }
+}

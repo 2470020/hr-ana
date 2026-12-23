@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import './App.css'
 import ImportPanel from './ImportPanel'
+import { PitchAnimation } from './PitchAnimation'
 import { analyze, label as featLabel, type Row, type Series } from './analysis'
 
 type WindowSize = 5 | 10
@@ -200,11 +201,12 @@ function App() {
             { label: '区間分析', icon: 'chart' as GlyphName },
             { label: '選手比較', icon: 'users' as GlyphName },
             { label: '検証レポート', icon: 'file' as GlyphName },
+            { label: 'ピッチ可視化', icon: 'chart' as GlyphName },
             { label: 'データ取り込み', icon: 'download' as GlyphName },
           ].map((item) => (
             <button key={item.label} className={activeNav === item.label ? 'active' : ''} onClick={() => setActiveNav(item.label)}>
               <Glyph name={item.icon} />{item.label}
-              {(item.label === '区間分析' || item.label === 'データ取り込み') && <span className="nav-badge">NEW</span>}
+              {(item.label === '区間分析' || item.label === 'データ取り込み' || item.label === 'ピッチ可視化') && <span className="nav-badge">NEW</span>}
             </button>
           ))}
         </nav>
@@ -228,6 +230,8 @@ function App() {
         <div className="content-inner">
           {activeNav === 'データ取り込み' ? (
             <ImportPanel series={series} onSeries={setSeries} analysis={analysis ?? { err: '' }} win={windowSize} onWin={(w) => { setWindowSize(w); setSelectedIndex(0) }} thr={thr} onThr={setThr} lam={lam} onLam={setLam} minHr={minHr} onMinHr={setMinHr} minRows={minRows} onMinRows={setMinRows} minSpanPct={minSpanPct} onMinSpanPct={setMinSpanPct} />
+          ) : activeNav === 'ピッチ可視化' ? (
+            <PitchAnimation />
           ) : (<>
           <section className="hero-row">
             <div>
